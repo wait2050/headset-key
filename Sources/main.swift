@@ -460,6 +460,24 @@ if args.contains("--no-seize") {
     Runner.shared.seize = false
 }
 
+// 命令行控制：headset-key toggle / pause / resume
+if let cmd = args.first, ["toggle", "pause", "resume"].contains(cmd) {
+    let bundleID = "com.songzz.headsetkey"
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+    if running.isEmpty {
+        if cmd == "toggle" {
+            let appURL = Bundle.main.bundleURL
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = false
+            NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, _ in }
+        }
+    } else {
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name("\(bundleID).\(cmd)"), object: nil, userInfo: nil, deliverImmediately: true)
+    }
+    exit(0)
+}
+
 if mode == "devices" {
     enumerateDevices()
     exit(0)
@@ -540,6 +558,35 @@ func setLaunchAgentDisabled(_ disabled: Bool) {
     p.arguments = [disabled ? "disable" : "enable", "gui/\(getuid())/\(launchAgentLabel)"]
     try? p.run()
     p.waitUntilExit()
+}
+
+// MARK: - 暂停 / 恢复（把设备还给系统）
+
+var hidPaused = false
+
+func pauseHID() {
+    guard !hidPaused else { return }
+    IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+    hidPaused = true
+    statusItem.button?.appearsDisabled = true
+    log("已暂停：设备已归还系统，耳机键恢复原生行为")
+}
+
+func resumeHID() {
+    guard hidPaused else { return }
+    let options = Runner.shared.seize ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone
+    let r = IOHIDManagerOpen(manager, IOOptionBits(options))
+    if r == kIOReturnSuccess {
+        hidPaused = false
+        statusItem.button?.appearsDisabled = false
+        log("已恢复：重新接管耳机键")
+    } else {
+        log("恢复失败 0x\(String(r, radix: 16))")
+    }
+}
+
+func toggleHID() {
+    if hidPaused { resumeHID() } else { pauseHID() }
 }
 
 // MARK: - 菜单栏图标显示开关
@@ -893,6 +940,10 @@ final class SettingsController: NSObject {
 // MARK: - 菜单栏
 
 final class MenuController: NSObject {
+    @objc func togglePause(_ sender: NSMenuItem) {
+        toggleHID()
+        sender.title = hidPaused ? "恢复（接管耳机键）" : "暂停（归还耳机键）"
+    }
     @objc func reload() {
         Runner.shared.config = loadConfig()
         log("配置已重新载入")
@@ -939,6 +990,10 @@ statusLine.isEnabled = false
 menu.addItem(statusLine)
 menu.addItem(.separator())
 
+let pauseItem = NSMenuItem(title: "暂停（归还耳机键）", action: #selector(MenuController.togglePause), keyEquivalent: "p")
+pauseItem.target = menuController
+menu.addItem(pauseItem)
+
 let reloadItem = NSMenuItem(title: "重新载入配置", action: #selector(MenuController.reload), keyEquivalent: "r")
 reloadItem.target = menuController
 menu.addItem(reloadItem)
@@ -967,6 +1022,12 @@ menu.addItem(quitItem)
 
 statusItem.menu = menu
 statusItem.isVisible = menuBarIconEnabled()
+
+// 供命令行 / 快捷指令调用
+let dnc = DistributedNotificationCenter.default()
+dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.toggle"), object: nil, queue: .main) { _ in toggleHID() }
+dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.pause"), object: nil, queue: .main) { _ in pauseHID() }
+dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.resume"), object: nil, queue: .main) { _ in resumeHID() }
 
 // 图标被隐藏后，用 `HeadsetKey settings` 可以把图标找回来并打开设置
 if CommandLine.arguments.contains("settings") {
