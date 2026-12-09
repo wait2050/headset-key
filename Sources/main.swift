@@ -660,6 +660,8 @@ final class SettingsController: NSObject {
     private var hintLabel: NSTextField?
     private var loginCheck: NSButton?
     private var iconCheck: NSButton?
+    private var gapSlider: NSSlider?
+    private var gapField: NSTextField?
 
     // 0 不动作 1 播放暂停 2 上一曲 3 下一曲 4 映射键盘 5 运行命令
     private let kindTitles = ["不动作", "播放 / 暂停", "上一曲", "下一曲", "映射键盘", "运行命令"]
@@ -773,6 +775,33 @@ final class SettingsController: NSObject {
             rows.append((g.key, kind, value, record, hold))
         }
 
+        // 单击/双击判定间隔
+        let gapLabel = text("双击判定间隔", dim: true)
+        gapLabel.widthAnchor.constraint(equalToConstant: wGesture).isActive = true
+
+        let slider = NSSlider(value: 250, minValue: 100, maxValue: 500, target: self, action: #selector(gapSliderChanged(_:)))
+        slider.isContinuous = true
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        slider.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        gapSlider = slider
+
+        let field = NSTextField(string: "250")
+        field.alignment = .right
+        field.target = self
+        field.action = #selector(gapFieldChanged(_:))
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        gapField = field
+
+        let unit = text("毫秒", dim: true)
+        let gapRow = hstack([gapLabel, slider, field, unit, NSView()], width: rowWidth)
+
+        let gapNote = text("数值越小单击越快，但双击要在间隔内完成；未配置双击动作时此值不生效。", dim: true)
+        gapNote.font = NSFont.systemFont(ofSize: 11)
+        gapNote.lineBreakMode = .byWordWrapping
+        gapNote.translatesAutoresizingMaskIntoConstraints = false
+        gapNote.widthAnchor.constraint(equalToConstant: rowWidth).isActive = true
+
         // 分隔线
         let sep = NSBox()
         sep.boxType = .separator
@@ -798,6 +827,8 @@ final class SettingsController: NSObject {
         hint.widthAnchor.constraint(equalToConstant: rowWidth).isActive = true
         hintLabel = hint
 
+        items.append(gapRow)
+        items.append(gapNote)
         items.append(sep)
         items.append(bottom)
         items.append(hint)
@@ -832,6 +863,10 @@ final class SettingsController: NSObject {
     }
 
     private func reload() {
+        let gap = Runner.shared.config.gapMs ?? 250
+        gapSlider?.doubleValue = Double(gap)
+        gapField?.stringValue = "\(gap)"
+
         for (i, row) in rows.enumerated() {
             row.hold.state = .off
             guard let def = Runner.shared.config.patterns[row.key] else {
@@ -884,6 +919,19 @@ final class SettingsController: NSObject {
     }
 
     @objc private func holdToggled() {}
+
+    @objc private func gapSliderChanged(_ sender: NSSlider) {
+        let v = Int(sender.doubleValue.rounded())
+        gapField?.stringValue = "\(v)"
+        Runner.shared.config.gapMs = v
+    }
+
+    @objc private func gapFieldChanged(_ sender: NSTextField) {
+        let v = max(100, min(500, Int(sender.stringValue) ?? 250))
+        sender.stringValue = "\(v)"
+        gapSlider?.doubleValue = Double(v)
+        Runner.shared.config.gapMs = v
+    }
 
     private func refreshLoginState() {
         guard let login = loginCheck else { return }
@@ -973,7 +1021,8 @@ final class SettingsController: NSObject {
             default: break
             }
         }
-        let payload: [String: Any] = ["longPressMs": 300, "gapMs": 250, "patterns": patterns]
+        let gap = max(100, min(500, Int(gapField?.stringValue ?? "250") ?? 250))
+        let payload: [String: Any] = ["longPressMs": 300, "gapMs": gap, "patterns": patterns]
         if let data = try? JSONSerialization.data(withJSONObject: payload,
                                                  options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: configURL())
