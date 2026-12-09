@@ -460,23 +460,15 @@ if args.contains("--no-seize") {
     Runner.shared.seize = false
 }
 
-// 没有参数 = 用户从访达双击启动。此时强制显示图标，随后打开设置窗口，
-// 这样即使之前把图标藏了也总能找回来。开机自启带 run 参数，尊重用户偏好。
+// 没有参数 = 用户从访达双击启动。只打开设置窗口，不动图标偏好。
+// 开机自启带 run 参数，两种情况都尊重你保存的图标设置。
 let manualLaunch = args.isEmpty
-if manualLaunch {
-    UserDefaults.standard.set(true, forKey: showIconKey)
-}
 
 // 命令行控制：headset-key toggle / pause / resume
 if let cmd = args.first, ["toggle", "pause", "resume", "settings"].contains(cmd) {
     let bundleID = "com.songzz.headsetkey"
     let alive = daemonRunning()
     log("CLI \(cmd)：守护进程在运行=\(alive)")
-
-    if cmd == "settings" {
-        // 无论走哪条路，都把图标标记为显示
-        UserDefaults.standard.set(true, forKey: showIconKey)
-    }
 
     if alive {
         DistributedNotificationCenter.default().postNotificationName(
@@ -1073,7 +1065,6 @@ statusItem.isVisible = menuBarIconEnabled()
 final class AppDelegate: NSObject, NSApplicationDelegate {
     // 图标被隐藏后，双击 App 或从访达打开，都会走这里
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        setMenuBarIcon(true)
         SettingsController.shared.show()
         return true
     }
@@ -1085,13 +1076,11 @@ dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.toggle"), obje
 dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.pause"), object: nil, queue: .main) { _ in pauseHID() }
 dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.resume"), object: nil, queue: .main) { _ in resumeHID() }
 dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.settings"), object: nil, queue: .main) { _ in
-    setMenuBarIcon(true)
     SettingsController.shared.show()
 }
 
 // 图标被隐藏后，用 `HeadsetKey settings` 可以把图标找回来并打开设置
 if manualLaunch || CommandLine.arguments.contains("settings") {
-    setMenuBarIcon(true)
     SettingsController.shared.show()
 }
 

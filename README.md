@@ -75,14 +75,14 @@ cd headset-key
 
 设置里还可以关掉菜单栏图标。关掉之后如果想找回来：
 
-- **双击 `HeadsetKey.app`** —— 会自动恢复图标并打开设置窗口
+- **双击 `HeadsetKey.app`** —— 会打开设置窗口，在里面把「显示菜单栏图标」重新勾上
 - 或者命令行：
 
 ```bash
 /Applications/HeadsetKey.app/Contents/MacOS/HeadsetKey settings
 ```
 
-原理：开机自启时启动参数带 `run`，沿用你保存的图标偏好；手动双击没有参数，视为"用户想找设置"，强制显示图标并开窗。
+打开设置不会改动你的图标偏好，要不要显示图标始终由那个复选框决定。
 
 也可以直接改 `~/.config/headset-key/config.json`：
 
