@@ -587,7 +587,7 @@ final class SettingsController: NSObject {
 
     private func build() {
         let grid = NSGridView()
-        grid.rowSpacing = 14
+        grid.rowSpacing = 12
         grid.columnSpacing = 14
 
         grid.addRow(with: [text("耳机按键手势", bold: true, dim: true),
@@ -641,10 +641,10 @@ final class SettingsController: NSObject {
         let stack = NSStackView(views: [grid, login, hint])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 18
+        stack.spacing = 14
         stack.edgeInsets = NSEdgeInsets(top: 22, left: 22, bottom: 18, right: 22)
 
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 740, height: 290),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 280),
                          styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
         w.title = "HeadsetKey"
@@ -695,7 +695,7 @@ final class SettingsController: NSObject {
         let gesture = gestures.first { $0.key == rows[i].key }?.title ?? ""
         hintLabel?.stringValue = "\(gesture) → " + kindHelp[idx]
 
-        rows[i].value.isEnabled = (idx == 4 || idx == 5)
+        rows[i].value.isHidden = !(idx == 4 || idx == 5)
         rows[i].record.isHidden = (idx != 4)
         // 只有「长按 + 映射键盘」才显示「按住」，其余情况整个隐藏
         rows[i].hold.isHidden = !(idx == 4 && rows[i].key == "-")
