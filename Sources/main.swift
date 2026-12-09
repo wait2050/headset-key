@@ -513,9 +513,20 @@ final class SettingsController: NSObject {
     private var rows: [(key: String, kind: NSPopUpButton, value: NSTextField, record: NSButton)] = []
     private var monitor: Any?
     private var recordingRow: Int?
+    private var hintLabel: NSTextField?
 
     // 0 不动作 1 播放暂停 2 上一曲 3 下一曲 4 按键 5 按住 6 命令
-    private let kindTitles = ["不动作", "播放 / 暂停", "上一曲", "下一曲", "按键…", "按住…", "命令…"]
+    private let kindTitles = ["不动作", "播放 / 暂停", "上一曲", "下一曲", "发送按键", "按住按键", "运行命令"]
+
+    private let kindHelp = [
+        "不动作：这个手势什么也不做。",
+        "播放 / 暂停：发送系统媒体键，控制当前在放的音乐。",
+        "上一曲：发送系统媒体键，切到上一首。",
+        "下一曲：发送系统媒体键，切到下一首。",
+        "发送按键：按下并松开一次某个组合键，用来触发其他软件的快捷键。",
+        "按住按键：按住期间一直按住该键，松开才松手，适合「按住说话」的语音输入。",
+        "运行命令：调用 shell 执行任意命令。",
+    ]
     private let gestures: [(key: String, title: String)] = [
         (".", "单击"), ("..", "双击"), ("-", "长按"),
     ]
@@ -574,10 +585,11 @@ final class SettingsController: NSObject {
         grid.column(at: 0).xPlacement = .trailing
         grid.column(at: 3).xPlacement = .trailing
 
-        let hint = text("选「按住」表示按住期间一直按住该键，适合按住说话的语音输入。", dim: true)
+        let hint = text("", dim: true)
         hint.font = NSFont.systemFont(ofSize: 11)
         hint.lineBreakMode = .byWordWrapping
-        hint.preferredMaxLayoutWidth = 520
+        hint.preferredMaxLayoutWidth = 540
+        hintLabel = hint
 
         let stack = NSStackView(views: [grid, hint])
         stack.orientation = .vertical
@@ -585,7 +597,7 @@ final class SettingsController: NSObject {
         stack.spacing = 18
         stack.edgeInsets = NSEdgeInsets(top: 22, left: 22, bottom: 18, right: 22)
 
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 610, height: 290),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 300),
                          styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
         w.title = "HeadsetKey"
@@ -631,6 +643,8 @@ final class SettingsController: NSObject {
 
     private func update(_ i: Int) {
         let idx = rows[i].kind.indexOfSelectedItem
+        let gesture = gestures.first { $0.key == rows[i].key }?.title ?? ""
+        hintLabel?.stringValue = "\(gesture) → " + kindHelp[idx]
         rows[i].value.isEnabled = idx >= 4
         rows[i].record.isEnabled = (idx == 4 || idx == 5)
         switch idx {
