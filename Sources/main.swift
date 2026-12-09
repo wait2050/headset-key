@@ -460,20 +460,35 @@ if args.contains("--no-seize") {
     Runner.shared.seize = false
 }
 
+// 没有参数 = 用户从访达双击启动。此时强制显示图标，随后打开设置窗口，
+// 这样即使之前把图标藏了也总能找回来。开机自启带 run 参数，尊重用户偏好。
+let manualLaunch = args.isEmpty
+if manualLaunch {
+    UserDefaults.standard.set(true, forKey: showIconKey)
+}
+
 // 命令行控制：headset-key toggle / pause / resume
-if let cmd = args.first, ["toggle", "pause", "resume"].contains(cmd) {
+if let cmd = args.first, ["toggle", "pause", "resume", "settings"].contains(cmd) {
     let bundleID = "com.songzz.headsetkey"
-    let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-    if running.isEmpty {
-        if cmd == "toggle" {
-            let appURL = Bundle.main.bundleURL
-            let cfg = NSWorkspace.OpenConfiguration()
-            cfg.activates = false
-            NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, _ in }
-        }
-    } else {
+    let alive = daemonRunning()
+    log("CLI \(cmd)：守护进程在运行=\(alive)")
+
+    if cmd == "settings" {
+        // 无论走哪条路，都把图标标记为显示
+        UserDefaults.standard.set(true, forKey: showIconKey)
+    }
+
+    if alive {
         DistributedNotificationCenter.default().postNotificationName(
             Notification.Name("\(bundleID).\(cmd)"), object: nil, userInfo: nil, deliverImmediately: true)
+        usleep(300_000)   // 通知是异步的，等它投递完再退出
+    } else if cmd == "toggle" || cmd == "settings" {
+        // 没有守护进程：拉起来。settings 不带参数 → 启动后直接开设置窗口
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = (cmd == "settings")
+        cfg.arguments = (cmd == "settings") ? [] : ["run"]
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: cfg) { _, _ in }
+        usleep(300_000)
     }
     exit(0)
 }
@@ -494,6 +509,14 @@ log("按键注入权限: \(canPost ? "已授权" : "未授权 —— 已弹窗�
 log("配置: \(configURL().path)")
 
 startHeadset()
+if mode == "run" {
+    writePIDFile()
+    atexit(removePIDFile)
+}
+if mode == "run" {
+    writePIDFile()
+    atexit(removePIDFile)
+}
 
 signal(SIGINT) { _ in exit(0) }
 signal(SIGTERM) { _ in exit(0) }
@@ -558,6 +581,29 @@ func setLaunchAgentDisabled(_ disabled: Bool) {
     p.arguments = [disabled ? "disable" : "enable", "gui/\(getuid())/\(launchAgentLabel)"]
     try? p.run()
     p.waitUntilExit()
+}
+
+// MARK: - 守护进程存活判断（PID 文件）
+
+func pidFileURL() -> URL {
+    let dir = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/HeadsetKey")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir.appendingPathComponent("pid")
+}
+
+func writePIDFile() {
+    try? "\(getpid())".write(to: pidFileURL(), atomically: true, encoding: .utf8)
+}
+
+func removePIDFile() {
+    try? FileManager.default.removeItem(at: pidFileURL())
+}
+
+func daemonRunning() -> Bool {
+    guard let text = try? String(contentsOf: pidFileURL(), encoding: .utf8),
+          let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+    return kill(pid, 0) == 0
 }
 
 // MARK: - 暂停 / 恢复（把设备还给系统）
@@ -642,6 +688,7 @@ final class SettingsController: NSObject {
     }
 
     func show() {
+        log("打开设置窗口")
         if window == nil { build() }
         reload()
         refreshLoginState()
@@ -1023,16 +1070,32 @@ menu.addItem(quitItem)
 statusItem.menu = menu
 statusItem.isVisible = menuBarIconEnabled()
 
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    // 图标被隐藏后，双击 App 或从访达打开，都会走这里
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        setMenuBarIcon(true)
+        SettingsController.shared.show()
+        return true
+    }
+}
+
 // 供命令行 / 快捷指令调用
 let dnc = DistributedNotificationCenter.default()
 dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.toggle"), object: nil, queue: .main) { _ in toggleHID() }
 dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.pause"), object: nil, queue: .main) { _ in pauseHID() }
 dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.resume"), object: nil, queue: .main) { _ in resumeHID() }
-
-// 图标被隐藏后，用 `HeadsetKey settings` 可以把图标找回来并打开设置
-if CommandLine.arguments.contains("settings") {
+dnc.addObserver(forName: Notification.Name("com.songzz.headsetkey.settings"), object: nil, queue: .main) { _ in
     setMenuBarIcon(true)
     SettingsController.shared.show()
 }
+
+// 图标被隐藏后，用 `HeadsetKey settings` 可以把图标找回来并打开设置
+if manualLaunch || CommandLine.arguments.contains("settings") {
+    setMenuBarIcon(true)
+    SettingsController.shared.show()
+}
+
+let appDelegate = AppDelegate()
+app.delegate = appDelegate
 
 app.run()

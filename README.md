@@ -73,13 +73,16 @@ cd headset-key
 
 界面上每个选项下方会实时显示该动作的含义。点「录制」后直接按键盘即可自动填入组合键，包括左右修饰键。
 
-设置里还可以关掉菜单栏图标。关掉之后如果想找回来，运行：
+设置里还可以关掉菜单栏图标。关掉之后如果想找回来：
+
+- **双击 `HeadsetKey.app`** —— 会自动恢复图标并打开设置窗口
+- 或者命令行：
 
 ```bash
-open -a HeadsetKey --args settings
+/Applications/HeadsetKey.app/Contents/MacOS/HeadsetKey settings
 ```
 
-它会重新显示图标并打开设置窗口。
+原理：开机自启时启动参数带 `run`，沿用你保存的图标偏好；手动双击没有参数，视为"用户想找设置"，强制显示图标并开窗。
 
 也可以直接改 `~/.config/headset-key/config.json`：
 
