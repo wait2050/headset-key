@@ -32,9 +32,8 @@ let logFileURL = FileManager.default.homeDirectoryForCurrentUser
 func log(_ s: String) {
     let line = "[\(logFormatter.string(from: Date()))] \(s)\n"
     let data = line.data(using: .utf8)!
-    if isatty(STDERR_FILENO) != 0 {
-        FileHandle.standardError.write(data)
-    }
+    FileHandle.standardError.write(data)
+    if isatty(STDERR_FILENO) == 0 { return }
     if !FileManager.default.fileExists(atPath: logFileURL.path) {
         FileManager.default.createFile(atPath: logFileURL.path, contents: nil)
     }
@@ -570,11 +569,14 @@ final class SettingsController: NSObject {
     ]
 
     func show() {
+        log("打开设置窗口…")
         if window == nil { build() }
         reload()
         refreshLoginState()
-        window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        window?.orderFrontRegardless()
+        log("设置窗口已显示 (visible=\(window?.isVisible ?? false))")
     }
 
     private func text(_ s: String, bold: Bool = false, dim: Bool = false) -> NSTextField {
@@ -624,6 +626,7 @@ final class SettingsController: NSObject {
         }
 
         grid.column(at: 0).xPlacement = .trailing
+        grid.column(at: 3).xPlacement = .trailing
 
         let login = NSButton(checkboxWithTitle: "开机自动启动", target: self, action: #selector(loginToggled(_:)))
         loginCheck = login
@@ -632,15 +635,13 @@ final class SettingsController: NSObject {
         save.bezelStyle = .rounded
         save.keyEquivalent = "\r"
 
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-
-        // 开机自启与保存同一行，保存贴右
-        let bottom = NSStackView(views: [login, spacer, save])
-        bottom.orientation = .horizontal
-        bottom.alignment = .centerY
-        bottom.spacing = 12
-        bottom.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
+        // 最后一行：开机自启横跨前三列，保存落在最右列（与「按住」右边缘对齐）
+        let bottomRow = grid.numberOfRows
+        grid.addRow(with: [login, NSView(), NSView(), save])
+        grid.mergeCells(inHorizontalRange: NSRange(location: 0, length: 3),
+                        verticalRange: NSRange(location: bottomRow, length: 1))
+        grid.row(at: bottomRow).topPadding = 6
+        login.alignment = .left
 
         let hint = text("", dim: true)
         hint.font = NSFont.systemFont(ofSize: 11)
@@ -648,7 +649,7 @@ final class SettingsController: NSObject {
         hint.preferredMaxLayoutWidth = 520
         hintLabel = hint
 
-        let stack = NSStackView(views: [grid, bottom, hint])
+        let stack = NSStackView(views: [grid, hint])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 16
