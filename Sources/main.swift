@@ -549,7 +549,7 @@ final class SettingsController: NSObject {
         grid.rowSpacing = 14
         grid.columnSpacing = 14
 
-        grid.addRow(with: [text("手势", bold: true, dim: true),
+        grid.addRow(with: [text("耳机按键手势", bold: true, dim: true),
                            text("功能", bold: true, dim: true),
                            text("按键", bold: true, dim: true),
                            NSView(),
@@ -600,7 +600,7 @@ final class SettingsController: NSObject {
         stack.spacing = 18
         stack.edgeInsets = NSEdgeInsets(top: 22, left: 22, bottom: 18, right: 22)
 
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 290),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 740, height: 290),
                          styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
         w.title = "HeadsetKey"
