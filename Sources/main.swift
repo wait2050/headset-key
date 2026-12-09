@@ -504,6 +504,45 @@ func postVolumeUp() {
 }
 
 
+
+// MARK: - 开机自启（LaunchAgent 开关）
+
+let launchAgentLabel = "com.songzz.headsetkey"
+
+func launchAgentPlistURL() -> URL {
+    FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
+}
+
+func launchAgentInstalled() -> Bool {
+    FileManager.default.fileExists(atPath: launchAgentPlistURL().path)
+}
+
+// true = 已禁用开机启动
+func launchAgentDisabled() -> Bool {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    p.arguments = ["print-disabled", "gui/\(getuid())"]
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    do { try p.run() } catch { return false }
+    p.waitUntilExit()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    guard let out = String(data: data, encoding: .utf8) else { return false }
+    for line in out.split(separator: "\n") where line.contains(launchAgentLabel) {
+        return line.contains("true")
+    }
+    return false
+}
+
+func setLaunchAgentDisabled(_ disabled: Bool) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    p.arguments = [disabled ? "disable" : "enable", "gui/\(getuid())/\(launchAgentLabel)"]
+    try? p.run()
+    p.waitUntilExit()
+}
+
 // MARK: - 设置界面
 
 final class SettingsController: NSObject {
@@ -514,6 +553,7 @@ final class SettingsController: NSObject {
     private var monitor: Any?
     private var recordingRow: Int?
     private var hintLabel: NSTextField?
+    private var loginCheck: NSButton?
 
     // 0 不动作 1 播放暂停 2 上一曲 3 下一曲 4 映射键盘 5 运行命令
     private let kindTitles = ["不动作", "播放 / 暂停", "上一曲", "下一曲", "映射键盘", "运行命令"]
@@ -532,6 +572,7 @@ final class SettingsController: NSObject {
     func show() {
         if window == nil { build() }
         reload()
+        refreshLoginState()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -594,7 +635,10 @@ final class SettingsController: NSObject {
         hint.preferredMaxLayoutWidth = 600
         hintLabel = hint
 
-        let stack = NSStackView(views: [grid, hint])
+        let login = NSButton(checkboxWithTitle: "开机自动启动", target: self, action: #selector(loginToggled(_:)))
+        loginCheck = login
+
+        let stack = NSStackView(views: [grid, login, hint])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 18
@@ -652,7 +696,7 @@ final class SettingsController: NSObject {
         hintLabel?.stringValue = "\(gesture) → " + kindHelp[idx]
 
         rows[i].value.isEnabled = (idx == 4 || idx == 5)
-        rows[i].record.isEnabled = (idx == 4)
+        rows[i].record.isHidden = (idx != 4)
         // 只有「长按 + 映射键盘」才显示「按住」，其余情况整个隐藏
         rows[i].hold.isHidden = !(idx == 4 && rows[i].key == "-")
         switch idx {
@@ -668,6 +712,26 @@ final class SettingsController: NSObject {
     }
 
     @objc private func holdToggled() {}
+
+    private func refreshLoginState() {
+        guard let login = loginCheck else { return }
+        if !launchAgentInstalled() {
+            login.state = .off
+            login.isEnabled = false
+            login.title = "开机自动启动（需先运行 install.sh）"
+        } else {
+            login.isEnabled = true
+            login.title = "开机自动启动"
+            login.state = launchAgentDisabled() ? .off : .on
+        }
+    }
+
+    @objc private func loginToggled(_ sender: NSButton) {
+        let wantOff = (sender.state == .off)
+        setLaunchAgentDisabled(wantOff)
+        log("开机自启: \(wantOff ? "已关闭" : "已开启")")
+        refreshLoginState()
+    }
 
     @objc private func recordTapped(_ sender: NSButton) {
         guard let idx = rows.firstIndex(where: { $0.record === sender }) else { return }
