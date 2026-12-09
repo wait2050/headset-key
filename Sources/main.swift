@@ -510,21 +510,19 @@ final class SettingsController: NSObject {
     static let shared = SettingsController()
 
     private var window: NSWindow?
-    private var rows: [(key: String, kind: NSPopUpButton, value: NSTextField, record: NSButton)] = []
+    private var rows: [(key: String, kind: NSPopUpButton, value: NSTextField, record: NSButton, hold: NSButton)] = []
     private var monitor: Any?
     private var recordingRow: Int?
     private var hintLabel: NSTextField?
 
-    // 0 不动作 1 播放暂停 2 上一曲 3 下一曲 4 按键 5 按住 6 命令
-    private let kindTitles = ["不动作", "播放 / 暂停", "上一曲", "下一曲", "发送按键", "按住按键", "运行命令"]
-
+    // 0 不动作 1 播放暂停 2 上一曲 3 下一曲 4 映射键盘 5 运行命令
+    private let kindTitles = ["不动作", "播放 / 暂停", "上一曲", "下一曲", "映射键盘", "运行命令"]
     private let kindHelp = [
         "不动作：这个手势什么也不做。",
         "播放 / 暂停：发送系统媒体键，控制当前在放的音乐。",
         "上一曲：发送系统媒体键，切到上一首。",
         "下一曲：发送系统媒体键，切到下一首。",
-        "发送按键：按下并松开一次某个组合键，用来触发其他软件的快捷键。",
-        "按住按键：按住期间一直按住该键，松开才松手，适合「按住说话」的语音输入。",
+        "映射键盘：发送一个键盘组合键；勾上右侧「按住」，则在按住耳机键期间一直按住该键。",
         "运行命令：调用 shell 执行任意命令。",
     ]
     private let gestures: [(key: String, title: String)] = [
@@ -553,7 +551,8 @@ final class SettingsController: NSObject {
 
         grid.addRow(with: [text("手势", bold: true, dim: true),
                            text("功能", bold: true, dim: true),
-                           text("参数", bold: true, dim: true),
+                           text("按键", bold: true, dim: true),
+                           NSView(),
                            NSView()])
 
         for g in gestures {
@@ -562,33 +561,37 @@ final class SettingsController: NSObject {
 
             let kind = NSPopUpButton(frame: .zero, pullsDown: false)
             kind.addItems(withTitles: kindTitles)
-            kind.widthAnchor.constraint(equalToConstant: 132).isActive = true
+            kind.widthAnchor.constraint(equalToConstant: 128).isActive = true
             kind.target = self
             kind.action = #selector(kindChanged(_:))
 
             let value = NSTextField(string: "")
-            value.widthAnchor.constraint(equalToConstant: 190).isActive = true
+            value.widthAnchor.constraint(equalToConstant: 176).isActive = true
 
             let record = NSButton(title: "录制", target: self, action: #selector(recordTapped(_:)))
             record.bezelStyle = .rounded
-            record.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            record.widthAnchor.constraint(equalToConstant: 62).isActive = true
 
-            grid.addRow(with: [name, kind, value, record])
-            rows.append((g.key, kind, value, record))
+            let hold = NSButton(checkboxWithTitle: "按住", target: self, action: #selector(holdToggled))
+            hold.widthAnchor.constraint(equalToConstant: 64).isActive = true
+
+            grid.addRow(with: [name, kind, value, record, hold])
+            rows.append((g.key, kind, value, record, hold))
         }
 
         let save = NSButton(title: "保存", target: self, action: #selector(saveTapped))
         save.bezelStyle = .rounded
         save.keyEquivalent = "\r"
-        grid.addRow(with: [NSView(), NSView(), NSView(), save])
+        grid.addRow(with: [NSView(), NSView(), NSView(), NSView(), save])
 
         grid.column(at: 0).xPlacement = .trailing
         grid.column(at: 3).xPlacement = .trailing
+        grid.column(at: 4).xPlacement = .center
 
         let hint = text("", dim: true)
         hint.font = NSFont.systemFont(ofSize: 11)
         hint.lineBreakMode = .byWordWrapping
-        hint.preferredMaxLayoutWidth = 540
+        hint.preferredMaxLayoutWidth = 600
         hintLabel = hint
 
         let stack = NSStackView(views: [grid, hint])
@@ -597,7 +600,7 @@ final class SettingsController: NSObject {
         stack.spacing = 18
         stack.edgeInsets = NSEdgeInsets(top: 22, left: 22, bottom: 18, right: 22)
 
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 300),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 290),
                          styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
         w.title = "HeadsetKey"
@@ -609,6 +612,7 @@ final class SettingsController: NSObject {
 
     private func reload() {
         for (i, row) in rows.enumerated() {
+            row.hold.state = .off
             guard let def = Runner.shared.config.patterns[row.key] else {
                 row.kind.selectItem(at: 0)
                 row.value.stringValue = ""
@@ -625,13 +629,14 @@ final class SettingsController: NSObject {
                 row.kind.selectItem(at: idx)
                 row.value.stringValue = ""
             } else if let v = def.holdKeys {
-                row.kind.selectItem(at: 5)
+                row.kind.selectItem(at: 4)
                 row.value.stringValue = v
+                row.hold.state = .on
             } else if let v = def.keys {
                 row.kind.selectItem(at: 4)
                 row.value.stringValue = v
             } else if let v = def.exec {
-                row.kind.selectItem(at: 6)
+                row.kind.selectItem(at: 5)
                 row.value.stringValue = v
             } else {
                 row.kind.selectItem(at: 0)
@@ -645,11 +650,13 @@ final class SettingsController: NSObject {
         let idx = rows[i].kind.indexOfSelectedItem
         let gesture = gestures.first { $0.key == rows[i].key }?.title ?? ""
         hintLabel?.stringValue = "\(gesture) → " + kindHelp[idx]
-        rows[i].value.isEnabled = idx >= 4
-        rows[i].record.isEnabled = (idx == 4 || idx == 5)
+
+        rows[i].value.isEnabled = (idx == 4 || idx == 5)
+        rows[i].record.isEnabled = (idx == 4)
+        rows[i].hold.isEnabled = (idx == 4)
         switch idx {
-        case 4, 5: rows[i].value.placeholderString = "如 rcmd+o"
-        case 6: rows[i].value.placeholderString = "shell 命令"
+        case 4: rows[i].value.placeholderString = "如 rcmd+o"
+        case 5: rows[i].value.placeholderString = "shell 命令"
         default: rows[i].value.placeholderString = ""
         }
     }
@@ -658,6 +665,8 @@ final class SettingsController: NSObject {
         guard let i = rows.firstIndex(where: { $0.kind === sender }) else { return }
         update(i)
     }
+
+    @objc private func holdToggled() {}
 
     @objc private func recordTapped(_ sender: NSButton) {
         guard let idx = rows.firstIndex(where: { $0.record === sender }) else { return }
@@ -708,9 +717,11 @@ final class SettingsController: NSObject {
             case 1: patterns[row.key] = ["media": "playpause"]
             case 2: patterns[row.key] = ["media": "prev"]
             case 3: patterns[row.key] = ["media": "next"]
-            case 4: if !value.isEmpty { patterns[row.key] = ["keys": value] }
-            case 5: if !value.isEmpty { patterns[row.key] = ["holdKeys": value] }
-            case 6: if !value.isEmpty { patterns[row.key] = ["exec": value] }
+            case 4:
+                if !value.isEmpty {
+                    patterns[row.key] = row.hold.state == .on ? ["holdKeys": value] : ["keys": value]
+                }
+            case 5: if !value.isEmpty { patterns[row.key] = ["exec": value] }
             default: break
             }
         }
