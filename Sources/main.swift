@@ -653,8 +653,8 @@ final class SettingsController: NSObject {
 
         rows[i].value.isEnabled = (idx == 4 || idx == 5)
         rows[i].record.isEnabled = (idx == 4)
-        // 只有长按手势存在"按住"的语义：单击/双击触发时按键已经松开了
-        rows[i].hold.isEnabled = (idx == 4 && rows[i].key == "-")
+        // 只有「长按 + 映射键盘」才显示「按住」，其余情况整个隐藏
+        rows[i].hold.isHidden = !(idx == 4 && rows[i].key == "-")
         switch idx {
         case 4: rows[i].value.placeholderString = "如 rcmd+o"
         case 5: rows[i].value.placeholderString = "shell 命令"
