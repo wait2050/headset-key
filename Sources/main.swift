@@ -119,7 +119,7 @@ struct Config: Decodable {
 let defaultConfigJSON = """
 {
   "longPressMs": 500,
-  "gapMs": 400,
+  "gapMs": 250,
   "patterns": {
     ".":  { "keys": "rcmd+o" },
     "-":  { "keys": "rcmd+o" }
@@ -143,7 +143,7 @@ func loadConfig() -> Config {
     } catch {
         log("配置读取失败 (\(error))")
         return (try? JSONDecoder().decode(Config.self, from: defaultConfigJSON.data(using: .utf8)!))
-            ?? Config(longPressMs: 500, gapMs: 400, patterns: [:])
+            ?? Config(longPressMs: 300, gapMs: 250, patterns: [:])
     }
 }
 
@@ -307,7 +307,7 @@ func perform(_ def: ActionDef) {
 
 final class Runner {
     static let shared = Runner()
-    var config = Config(longPressMs: 500, gapMs: 400, patterns: [:])
+    var config = Config(longPressMs: 300, gapMs: 250, patterns: [:])
     var seize = true
 
     private var clickCount = 0
@@ -343,6 +343,14 @@ final class Runner {
             }
             clickCount += 1
             let n = clickCount
+
+            // 双击没有配置动作时，不必等待消歧，松手即触发，单击零延迟
+            if config.patterns[".."] == nil {
+                clickCount = 0
+                fire(".")
+                return
+            }
+
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.clickCount = 0
@@ -350,7 +358,7 @@ final class Runner {
             }
             gapTimer?.cancel()
             gapTimer = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(config.gapMs ?? 400), execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(config.gapMs ?? 250), execute: work)
         }
     }
 
@@ -965,7 +973,7 @@ final class SettingsController: NSObject {
             default: break
             }
         }
-        let payload: [String: Any] = ["longPressMs": 300, "gapMs": 400, "patterns": patterns]
+        let payload: [String: Any] = ["longPressMs": 300, "gapMs": 250, "patterns": patterns]
         if let data = try? JSONSerialization.data(withJSONObject: payload,
                                                  options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: configURL())
