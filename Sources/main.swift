@@ -510,12 +510,15 @@ final class SettingsController: NSObject {
     static let shared = SettingsController()
 
     private var window: NSWindow?
-    private var rows: [(key: String, title: String, kind: NSPopUpButton, value: NSTextField, record: NSButton)] = []
+    private var rows: [(key: String, kind: NSPopUpButton, value: NSTextField, record: NSButton)] = []
     private var monitor: Any?
     private var recordingRow: Int?
 
-    private let kindTitles = ["不动作", "按键", "按住", "播放/暂停", "命令"]
-    private let gestureDefs: [(String, String)] = [(".", "单击"), ("..", "双击"), ("-", "长按")]
+    // 0 不动作 1 播放暂停 2 上一曲 3 下一曲 4 按键 5 按住 6 命令
+    private let kindTitles = ["不动作", "播放 / 暂停", "上一曲", "下一曲", "按键…", "按住…", "命令…"]
+    private let gestures: [(key: String, title: String)] = [
+        (".", "单击"), ("..", "双击"), ("-", "长按"),
+    ]
 
     func show() {
         if window == nil { build() }
@@ -524,56 +527,70 @@ final class SettingsController: NSObject {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func text(_ s: String, bold: Bool = false, dim: Bool = false) -> NSTextField {
+        let l = NSTextField(labelWithString: s)
+        l.font = bold ? NSFont.systemFont(ofSize: 13, weight: .semibold)
+                      : NSFont.systemFont(ofSize: 13)
+        if dim { l.textColor = .secondaryLabelColor }
+        return l
+    }
+
     private func build() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 250),
-                         styleMask: [.titled, .closable],
-                         backing: .buffered, defer: false)
-        w.title = "HeadsetKey 设置"
-        w.center()
-        w.isReleasedWhenClosed = false
-
         let grid = NSGridView()
-        grid.rowSpacing = 12
-        grid.columnSpacing = 10
+        grid.rowSpacing = 14
+        grid.columnSpacing = 14
 
-        for def in gestureDefs {
-            let label = NSTextField(labelWithString: def.1)
-            label.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        grid.addRow(with: [text("手势", bold: true, dim: true),
+                           text("功能", bold: true, dim: true),
+                           text("参数", bold: true, dim: true),
+                           NSView()])
+
+        for g in gestures {
+            let name = text(g.title, bold: true)
+            name.widthAnchor.constraint(equalToConstant: 52).isActive = true
 
             let kind = NSPopUpButton(frame: .zero, pullsDown: false)
             kind.addItems(withTitles: kindTitles)
-            kind.widthAnchor.constraint(equalToConstant: 110).isActive = true
+            kind.widthAnchor.constraint(equalToConstant: 132).isActive = true
+            kind.target = self
+            kind.action = #selector(kindChanged(_:))
 
             let value = NSTextField(string: "")
-            value.placeholderString = "如 rcmd+o、fn+space"
-            value.widthAnchor.constraint(equalToConstant: 180).isActive = true
+            value.widthAnchor.constraint(equalToConstant: 190).isActive = true
 
             let record = NSButton(title: "录制", target: self, action: #selector(recordTapped(_:)))
             record.bezelStyle = .rounded
-            record.widthAnchor.constraint(equalToConstant: 76).isActive = true
+            record.widthAnchor.constraint(equalToConstant: 64).isActive = true
 
-            grid.addRow(with: [label, kind, value, record])
-            rows.append((def.0, def.1, kind, value, record))
+            grid.addRow(with: [name, kind, value, record])
+            rows.append((g.key, kind, value, record))
         }
 
-        let hint = NSTextField(labelWithString: "「按住」用于按住说话的语音输入；「按键」是按下并松开一次；「播放/暂停」保持耳机键原本的音乐控制。支持左右修饰键：lcmd / rcmd、opt / ropt。")
-        hint.font = NSFont.systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
-        hint.lineBreakMode = .byWordWrapping
-
-        let save = NSButton(title: "保存并生效", target: self, action: #selector(saveTapped))
+        let save = NSButton(title: "保存", target: self, action: #selector(saveTapped))
         save.bezelStyle = .rounded
         save.keyEquivalent = "\r"
+        grid.addRow(with: [NSView(), NSView(), NSView(), save])
 
-        let buttons = NSStackView(views: [NSView(), save])
-        buttons.orientation = .horizontal
+        grid.column(at: 0).xPlacement = .trailing
+        grid.column(at: 3).xPlacement = .trailing
 
-        let stack = NSStackView(views: [grid, hint, buttons])
+        let hint = text("选「按住」表示按住期间一直按住该键，适合按住说话的语音输入。", dim: true)
+        hint.font = NSFont.systemFont(ofSize: 11)
+        hint.lineBreakMode = .byWordWrapping
+        hint.preferredMaxLayoutWidth = 520
+
+        let stack = NSStackView(views: [grid, hint])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 16
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        stack.spacing = 18
+        stack.edgeInsets = NSEdgeInsets(top: 22, left: 22, bottom: 18, right: 22)
 
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 610, height: 290),
+                         styleMask: [.titled, .closable],
+                         backing: .buffered, defer: false)
+        w.title = "HeadsetKey"
+        w.center()
+        w.isReleasedWhenClosed = false
         w.contentView = stack
         window = w
     }
@@ -583,42 +600,65 @@ final class SettingsController: NSObject {
             guard let def = Runner.shared.config.patterns[row.key] else {
                 row.kind.selectItem(at: 0)
                 row.value.stringValue = ""
-                _ = i
+                update(i)
                 continue
             }
-            if let v = def.holdKeys {
-                row.kind.selectItem(at: 2); row.value.stringValue = v
+            if let v = def.media {
+                let idx: Int
+                switch v {
+                case "prev": idx = 2
+                case "next": idx = 3
+                default: idx = 1
+                }
+                row.kind.selectItem(at: idx)
+                row.value.stringValue = ""
+            } else if let v = def.holdKeys {
+                row.kind.selectItem(at: 5)
+                row.value.stringValue = v
             } else if let v = def.keys {
-                row.kind.selectItem(at: 1); row.value.stringValue = v
-            } else if def.media != nil {
-                row.kind.selectItem(at: 3); row.value.stringValue = ""
+                row.kind.selectItem(at: 4)
+                row.value.stringValue = v
             } else if let v = def.exec {
-                row.kind.selectItem(at: 4); row.value.stringValue = v
+                row.kind.selectItem(at: 6)
+                row.value.stringValue = v
             } else {
                 row.kind.selectItem(at: 0)
+                row.value.stringValue = ""
             }
+            update(i)
         }
+    }
+
+    private func update(_ i: Int) {
+        let idx = rows[i].kind.indexOfSelectedItem
+        rows[i].value.isEnabled = idx >= 4
+        rows[i].record.isEnabled = (idx == 4 || idx == 5)
+        switch idx {
+        case 4, 5: rows[i].value.placeholderString = "如 rcmd+o"
+        case 6: rows[i].value.placeholderString = "shell 命令"
+        default: rows[i].value.placeholderString = ""
+        }
+    }
+
+    @objc private func kindChanged(_ sender: NSPopUpButton) {
+        guard let i = rows.firstIndex(where: { $0.kind === sender }) else { return }
+        update(i)
     }
 
     @objc private func recordTapped(_ sender: NSButton) {
         guard let idx = rows.firstIndex(where: { $0.record === sender }) else { return }
         stopRecording()
         recordingRow = idx
-        sender.title = "等待按键…"
+        sender.title = "按键…"
 
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self, let i = self.recordingRow else { return event }
-            if event.keyCode == 53 { // esc 取消
+            if event.keyCode == 53 {
                 self.stopRecording()
                 return nil
             }
             let spec = Self.spec(from: event)
-            if !spec.isEmpty {
-                self.rows[i].value.stringValue = spec
-                if self.rows[i].kind.indexOfSelectedItem == 0 {
-                    self.rows[i].kind.selectItem(at: 1)
-                }
-            }
+            if !spec.isEmpty { self.rows[i].value.stringValue = spec }
             self.stopRecording()
             return nil
         }
@@ -637,19 +677,10 @@ final class SettingsController: NSObject {
         let deviceBits = UInt64(flags.rawValue & 0xFFFF)
 
         if flags.contains(.function) { parts.append("fn") }
-        if flags.contains(.control) {
-            parts.append(deviceBits & 0x2000 != 0 ? "rctrl" : "ctrl")
-        }
-        if flags.contains(.option) {
-            parts.append(deviceBits & 0x40 != 0 ? "ropt" : "opt")
-        }
-        if flags.contains(.shift) {
-            parts.append(deviceBits & 0x04 != 0 ? "rshift" : "shift")
-        }
-        if flags.contains(.command) {
-            // 读不到左右信息时按右 Command 处理（微信输入法区分左右）
-            parts.append(deviceBits & 0x08 != 0 ? "lcmd" : "rcmd")
-        }
+        if flags.contains(.control) { parts.append(deviceBits & 0x2000 != 0 ? "rctrl" : "ctrl") }
+        if flags.contains(.option) { parts.append(deviceBits & 0x40 != 0 ? "ropt" : "opt") }
+        if flags.contains(.shift) { parts.append(deviceBits & 0x04 != 0 ? "rshift" : "shift") }
+        if flags.contains(.command) { parts.append(deviceBits & 0x08 != 0 ? "lcmd" : "rcmd") }
         guard let name = keyCodes.first(where: { $0.value == event.keyCode })?.key else { return "" }
         parts.append(name)
         return parts.joined(separator: "+")
@@ -660,16 +691,18 @@ final class SettingsController: NSObject {
         for row in rows {
             let value = row.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             switch row.kind.indexOfSelectedItem {
-            case 1: if !value.isEmpty { patterns[row.key] = ["keys": value] }
-            case 2: if !value.isEmpty { patterns[row.key] = ["holdKeys": value] }
-            case 3: patterns[row.key] = ["media": "playpause"]
-            case 4: if !value.isEmpty { patterns[row.key] = ["exec": value] }
+            case 1: patterns[row.key] = ["media": "playpause"]
+            case 2: patterns[row.key] = ["media": "prev"]
+            case 3: patterns[row.key] = ["media": "next"]
+            case 4: if !value.isEmpty { patterns[row.key] = ["keys": value] }
+            case 5: if !value.isEmpty { patterns[row.key] = ["holdKeys": value] }
+            case 6: if !value.isEmpty { patterns[row.key] = ["exec": value] }
             default: break
             }
         }
         let payload: [String: Any] = ["longPressMs": 300, "gapMs": 400, "patterns": patterns]
         if let data = try? JSONSerialization.data(withJSONObject: payload,
-                                                  options: [.prettyPrinted, .sortedKeys]) {
+                                                 options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: configURL())
         }
         Runner.shared.config = loadConfig()
