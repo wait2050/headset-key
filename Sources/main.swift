@@ -542,6 +542,19 @@ func setLaunchAgentDisabled(_ disabled: Bool) {
     p.waitUntilExit()
 }
 
+// MARK: - 菜单栏图标显示开关
+
+let showIconKey = "ShowMenuBarIcon"
+
+func menuBarIconEnabled() -> Bool {
+    UserDefaults.standard.object(forKey: showIconKey) as? Bool ?? true
+}
+
+func setMenuBarIcon(_ on: Bool) {
+    UserDefaults.standard.set(on, forKey: showIconKey)
+    statusItem.isVisible = on
+}
+
 // MARK: - 设置界面
 
 final class SettingsController: NSObject {
@@ -553,6 +566,7 @@ final class SettingsController: NSObject {
     private var recordingRow: Int?
     private var hintLabel: NSTextField?
     private var loginCheck: NSButton?
+    private var iconCheck: NSButton?
 
     // 0 不动作 1 播放暂停 2 上一曲 3 下一曲 4 映射键盘 5 运行命令
     private let kindTitles = ["不动作", "播放 / 暂停", "上一曲", "下一曲", "映射键盘", "运行命令"]
@@ -584,6 +598,7 @@ final class SettingsController: NSObject {
         if window == nil { build() }
         reload()
         refreshLoginState()
+        refreshIconState()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless()
@@ -673,12 +688,14 @@ final class SettingsController: NSObject {
         // 底部：开机自启 + 保存（保存贴右）
         let login = NSButton(checkboxWithTitle: "开机自动启动", target: self, action: #selector(loginToggled(_:)))
         loginCheck = login
+        let icon = NSButton(checkboxWithTitle: "显示菜单栏图标", target: self, action: #selector(iconToggled(_:)))
+        iconCheck = icon
         let save = NSButton(title: "保存", target: self, action: #selector(saveTapped))
         save.bezelStyle = .rounded
         save.keyEquivalent = "\r"
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        let bottom = hstack([login, spacer, save], width: rowWidth)
+        let bottom = hstack([login, icon, spacer, save], width: rowWidth)
 
         let hint = text("", dim: true)
         hint.font = NSFont.systemFont(ofSize: 11)
@@ -785,6 +802,15 @@ final class SettingsController: NSObject {
             login.title = "开机自动启动"
             login.state = launchAgentDisabled() ? .off : .on
         }
+    }
+
+    private func refreshIconState() {
+        iconCheck?.state = menuBarIconEnabled() ? .on : .off
+    }
+
+    @objc private func iconToggled(_ sender: NSButton) {
+        setMenuBarIcon(sender.state == .on)
+        log("菜单栏图标: \(sender.state == .on ? "显示" : "隐藏")")
     }
 
     @objc private func loginToggled(_ sender: NSButton) {
@@ -940,5 +966,12 @@ quitItem.target = menuController
 menu.addItem(quitItem)
 
 statusItem.menu = menu
+statusItem.isVisible = menuBarIconEnabled()
+
+// 图标被隐藏后，用 `HeadsetKey settings` 可以把图标找回来并打开设置
+if CommandLine.arguments.contains("settings") {
+    setMenuBarIcon(true)
+    SettingsController.shared.show()
+}
 
 app.run()

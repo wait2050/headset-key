@@ -73,6 +73,14 @@ cd headset-key
 
 界面上每个选项下方会实时显示该动作的含义。点「录制」后直接按键盘即可自动填入组合键，包括左右修饰键。
 
+设置里还可以关掉菜单栏图标。关掉之后如果想找回来，运行：
+
+```bash
+open -a HeadsetKey --args settings
+```
+
+它会重新显示图标并打开设置窗口。
+
 也可以直接改 `~/.config/headset-key/config.json`：
 
 ```json
