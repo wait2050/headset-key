@@ -593,7 +593,6 @@ final class SettingsController: NSObject {
         grid.addRow(with: [text("耳机按键手势", bold: true, dim: true),
                            text("功能", bold: true, dim: true),
                            text("按键", bold: true, dim: true),
-                           NSView(),
                            NSView()])
 
         for g in gestures {
@@ -611,40 +610,51 @@ final class SettingsController: NSObject {
 
             let record = NSButton(title: "录制", target: self, action: #selector(recordTapped(_:)))
             record.bezelStyle = .rounded
-            record.widthAnchor.constraint(equalToConstant: 62).isActive = true
 
             let hold = NSButton(checkboxWithTitle: "按住", target: self, action: #selector(holdToggled))
-            hold.widthAnchor.constraint(equalToConstant: 64).isActive = true
 
-            grid.addRow(with: [name, kind, value, record, hold])
+            // 录制和按住放进同一个水平栈并居中对齐，两者基线才会齐平
+            let actions = NSStackView(views: [record, hold])
+            actions.orientation = .horizontal
+            actions.alignment = .centerY
+            actions.spacing = 14
+
+            grid.addRow(with: [name, kind, value, actions])
             rows.append((g.key, kind, value, record, hold))
         }
 
-        let save = NSButton(title: "保存", target: self, action: #selector(saveTapped))
-        save.bezelStyle = .rounded
-        save.keyEquivalent = "\r"
-        grid.addRow(with: [NSView(), NSView(), NSView(), NSView(), save])
-
         grid.column(at: 0).xPlacement = .trailing
-        grid.column(at: 3).xPlacement = .trailing
-        grid.column(at: 4).xPlacement = .center
-
-        let hint = text("", dim: true)
-        hint.font = NSFont.systemFont(ofSize: 11)
-        hint.lineBreakMode = .byWordWrapping
-        hint.preferredMaxLayoutWidth = 600
-        hintLabel = hint
 
         let login = NSButton(checkboxWithTitle: "开机自动启动", target: self, action: #selector(loginToggled(_:)))
         loginCheck = login
 
-        let stack = NSStackView(views: [grid, login, hint])
+        let save = NSButton(title: "保存", target: self, action: #selector(saveTapped))
+        save.bezelStyle = .rounded
+        save.keyEquivalent = "\r"
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+
+        // 开机自启与保存同一行，保存贴右
+        let bottom = NSStackView(views: [login, spacer, save])
+        bottom.orientation = .horizontal
+        bottom.alignment = .centerY
+        bottom.spacing = 12
+        bottom.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
+
+        let hint = text("", dim: true)
+        hint.font = NSFont.systemFont(ofSize: 11)
+        hint.lineBreakMode = .byWordWrapping
+        hint.preferredMaxLayoutWidth = 520
+        hintLabel = hint
+
+        let stack = NSStackView(views: [grid, bottom, hint])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 14
+        stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 22, left: 22, bottom: 18, right: 22)
 
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 280),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 270),
                          styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
         w.title = "HeadsetKey"
