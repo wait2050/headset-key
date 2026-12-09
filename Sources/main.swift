@@ -1,0 +1,758 @@
+// headset-key — 把 3.5mm 有线耳机的线控按键变成任意快捷键
+//
+// 关键点：不经过 IOHIDManager 打开设备。IOHIDManagerOpen 会以共享方式打开所有
+// 匹配到的设备，之后再 IOHIDDeviceOpen(seize) 只是引用计数 +1，独占根本不生效。
+// 这里直接用 IOService 枚举 HID 设备，第一次打开就申请 kIOHIDOptionsTypeSeizeDevice，
+// 从而让 rcd / Siri 完全看不到这个按键。
+//
+// 用法:
+//   HeadsetKey devices            列出 HID 设备及按键元素
+//   HeadsetKey watch              不独占，只打印事件
+//   HeadsetKey run [--no-seize]   独占并执行配置里的动作
+
+import Foundation
+import AppKit
+import IOKit
+import IOKit.hid
+import CoreGraphics
+
+var mode = "run"
+
+// MARK: - 日志
+
+let logFormatter: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "HH:mm:ss.SSS"
+    return f
+}()
+
+let logFileURL = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Logs/HeadsetKey.log")
+
+func log(_ s: String) {
+    let line = "[\(logFormatter.string(from: Date()))] \(s)\n"
+    let data = line.data(using: .utf8)!
+    if isatty(STDERR_FILENO) != 0 {
+        FileHandle.standardError.write(data)
+    }
+    if !FileManager.default.fileExists(atPath: logFileURL.path) {
+        FileManager.default.createFile(atPath: logFileURL.path, contents: nil)
+    }
+    if let h = try? FileHandle(forWritingTo: logFileURL) {
+        h.seekToEndOfFile()
+        h.write(data)
+        try? h.close()
+    }
+}
+
+// MARK: - 设备信息
+
+let usageNames: [Int: String] = [
+    0xCD: "play/pause", 0xB0: "play", 0xB1: "pause", 0xB2: "record",
+    0xB3: "fast-forward", 0xB4: "rewind", 0xB5: "next", 0xB6: "prev",
+    0xB7: "stop", 0xE2: "mute", 0xE9: "vol+", 0xEA: "vol-",
+]
+
+func devString(_ d: IOHIDDevice, _ key: String) -> String {
+    (IOHIDDeviceGetProperty(d, key as CFString) as? String) ?? ""
+}
+
+func devInt(_ d: IOHIDDevice, _ key: String) -> Int {
+    (IOHIDDeviceGetProperty(d, key as CFString) as? Int) ?? -1
+}
+
+struct DeviceInfo {
+    var name = ""
+    var transport = ""
+    var hasConsumer = false
+    var hasKeyboard = false
+    var hasMouse = false
+    var usages: Set<Int> = []
+}
+
+func inspect(_ d: IOHIDDevice) -> DeviceInfo {
+    var info = DeviceInfo()
+    info.name = devString(d, kIOHIDProductKey)
+    info.transport = devString(d, kIOHIDTransportKey)
+    guard let elems = IOHIDDeviceCopyMatchingElements(d, nil, IOOptionBits(kIOHIDOptionsTypeNone)) as? [IOHIDElement] else {
+        return info
+    }
+    for e in elems {
+        let page = IOHIDElementGetUsagePage(e)
+        let usage = Int(IOHIDElementGetUsage(e))
+        let type = IOHIDElementGetType(e)
+        let isInput = type == kIOHIDElementTypeInput_Button
+            || type == kIOHIDElementTypeInput_Misc
+            || type == kIOHIDElementTypeInput_Axis
+        if page == 0x0C && isInput {
+            info.hasConsumer = true
+            info.usages.insert(usage)
+        }
+        if page == 0x01 && usage == 0x06 { info.hasKeyboard = true }
+        if page == 0x01 && usage == 0x02 { info.hasMouse = true }
+    }
+    return info
+}
+
+// 只接管内置 3.5mm 插孔上的线控耳机（transport = Audio）。
+func isHeadsetCandidate(_ info: DeviceInfo) -> Bool {
+    guard info.hasConsumer, !info.hasKeyboard, !info.hasMouse else { return false }
+    if info.transport == "Audio" { return true }
+    if info.transport == "Built-In" && info.name.lowercased().contains("headset") { return true }
+    return false
+}
+
+// MARK: - 配置
+
+struct ActionDef: Decodable {
+    var keys: String?
+    var holdKeys: String?
+    var media: String?
+    var exec: String?
+}
+
+struct Config: Decodable {
+    var longPressMs: Int?
+    var gapMs: Int?
+    var patterns: [String: ActionDef]
+}
+
+let defaultConfigJSON = """
+{
+  "longPressMs": 500,
+  "gapMs": 400,
+  "patterns": {
+    ".":  { "keys": "rcmd+o" },
+    "-":  { "keys": "rcmd+o" }
+  }
+}
+"""
+
+func configURL() -> URL {
+    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/headset-key/config.json")
+}
+
+func loadConfig() -> Config {
+    let url = configURL()
+    if !FileManager.default.fileExists(atPath: url.path) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? defaultConfigJSON.write(to: url, atomically: true, encoding: .utf8)
+        log("已写入默认配置: \(url.path)")
+    }
+    do {
+        return try JSONDecoder().decode(Config.self, from: Data(contentsOf: url))
+    } catch {
+        log("配置读取失败 (\(error))")
+        return (try? JSONDecoder().decode(Config.self, from: defaultConfigJSON.data(using: .utf8)!))
+            ?? Config(longPressMs: 500, gapMs: 400, patterns: [:])
+    }
+}
+
+// MARK: - 按键发送
+
+let keyCodes: [String: CGKeyCode] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7,
+    "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15,
+    "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22,
+    "5": 23, "9": 25, "7": 26, "8": 28, "0": 29, "o": 31, "u": 32,
+    "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+    "return": 36, "tab": 48, "space": 49, "escape": 53, "delete": 51,
+    "forwarddelete": 117, "left": 123, "right": 124, "down": 125, "up": 126,
+    "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+    "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+]
+
+// 第三个值是「设备相关修饰位」，用来区分左右键：
+// 0x01 左ctrl 0x02 左shift 0x04 右shift 0x08 左cmd 0x10 右cmd
+// 0x20 左opt  0x40 右opt   0x2000 右ctrl
+// 输入法这类会区分左右键的 App 读的就是这些位，只设通用位它认不出来。
+let modKeyCodes: [String: (CGKeyCode, CGEventFlags, UInt64)] = [
+    "rcmd": (54, .maskCommand, 0x10), "rightcmd": (54, .maskCommand, 0x10), "rightcommand": (54, .maskCommand, 0x10),
+    "lcmd": (55, .maskCommand, 0x08), "leftcmd": (55, .maskCommand, 0x08),
+    "cmd": (55, .maskCommand, 0x08), "command": (55, .maskCommand, 0x08),
+    "shift": (56, .maskShift, 0x02), "lshift": (56, .maskShift, 0x02), "rshift": (60, .maskShift, 0x04),
+    "ctrl": (59, .maskControl, 0x01), "control": (59, .maskControl, 0x01),
+    "opt": (58, .maskAlternate, 0x20), "alt": (58, .maskAlternate, 0x20), "option": (58, .maskAlternate, 0x20),
+    "ropt": (61, .maskAlternate, 0x40), "ralt": (61, .maskAlternate, 0x40),
+    "fn": (63, .maskSecondaryFn, 0),
+]
+
+struct ParsedKeys {
+    var mods: [(CGKeyCode, CGEventFlags, UInt64)]
+    var code: CGKeyCode
+    var flags: CGEventFlags
+}
+
+func parseKeys(_ spec: String) -> ParsedKeys? {
+    var parts = spec.lowercased().split(separator: "+").map(String.init)
+    guard let keyName = parts.popLast(), let code = keyCodes[keyName] else {
+        log("未知按键写法: \(spec)")
+        return nil
+    }
+    var mods: [(CGKeyCode, CGEventFlags, UInt64)] = []
+    var flags: CGEventFlags = []
+    var deviceBits: UInt64 = 0
+    for m in parts {
+        guard let (kc, f, dev) = modKeyCodes[m] else {
+            log("未知修饰键: \(m)")
+            continue
+        }
+        mods.append((kc, f, dev))
+        flags.insert(f)
+        deviceBits |= dev
+    }
+    // 把左右键信息写进 flags 的低位
+    flags = CGEventFlags(rawValue: flags.rawValue | CGEventFlags.RawValue(deviceBits))
+    return ParsedKeys(mods: mods, code: code, flags: flags)
+}
+
+func pressKeys(_ spec: String) {
+    guard let p = parseKeys(spec) else { return }
+    guard let src = CGEventSource(stateID: .hidSystemState) else { return }
+
+    var current: CGEventFlags = []
+    for (kc, f, dev) in p.mods {
+        current.insert(f)
+        current = CGEventFlags(rawValue: current.rawValue | CGEventFlags.RawValue(dev))
+        let e = CGEvent(source: src)
+        e?.type = .flagsChanged
+        e?.setIntegerValueField(.keyboardEventKeycode, value: Int64(kc))
+        e?.flags = current
+        e?.post(tap: .cghidEventTap)
+        usleep(8_000)
+    }
+    let down = CGEvent(keyboardEventSource: src, virtualKey: p.code, keyDown: true)
+    down?.flags = p.flags
+    down?.post(tap: .cghidEventTap)
+}
+
+func releaseKeys(_ spec: String) {
+    guard let p = parseKeys(spec) else { return }
+    guard let src = CGEventSource(stateID: .hidSystemState) else { return }
+
+    let up = CGEvent(keyboardEventSource: src, virtualKey: p.code, keyDown: false)
+    up?.flags = p.flags
+    up?.post(tap: .cghidEventTap)
+    usleep(10_000)
+
+    var current = p.flags
+    for (kc, f, dev) in p.mods.reversed() {
+        current = CGEventFlags(rawValue: current.rawValue & ~CGEventFlags.RawValue(dev))
+        current.remove(f)
+        let e = CGEvent(source: src)
+        e?.type = .flagsChanged
+        e?.setIntegerValueField(.keyboardEventKeycode, value: Int64(kc))
+        e?.flags = current
+        e?.post(tap: .cghidEventTap)
+        usleep(8_000)
+    }
+}
+
+func sendKeys(_ spec: String) {
+    pressKeys(spec)
+    usleep(35_000)
+    releaseKeys(spec)
+    log("已发送按键: \(spec)")
+}
+
+
+// MARK: - 媒体键（播放/暂停、上一首、下一首…）
+
+let mediaKeyTypes: [String: Int] = [
+    "playpause": 16, "next": 17, "prev": 18,
+    "fastforward": 19, "rewind": 20,
+    "mute": 7, "volumeup": 0, "volumedown": 1,
+]
+
+func postMediaKey(_ name: String) {
+    guard let key = mediaKeyTypes[name] else {
+        log("未知媒体键: \(name)")
+        return
+    }
+    for down in [true, false] {
+        let flagBits = down ? 0x0A : 0x0B
+        let data1 = (key << 16) | (flagBits << 8)
+        guard let ev = NSEvent.otherEvent(with: .systemDefined,
+                                          location: .zero,
+                                          modifierFlags: [],
+                                          timestamp: 0,
+                                          windowNumber: 0,
+                                          context: nil,
+                                          subtype: 8,
+                                          data1: data1,
+                                          data2: -1) else { continue }
+        ev.cgEvent?.post(tap: .cghidEventTap)
+        usleep(20_000)
+    }
+    log("已发送媒体键: \(name)")
+}
+
+func perform(_ def: ActionDef) {
+    if let m = def.media {
+        postMediaKey(m)
+    } else if let hk = def.holdKeys {
+        sendKeys(hk)
+    } else if let keys = def.keys {
+        sendKeys(keys)
+    } else if let cmd = def.exec {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = ["-lc", cmd]
+        try? p.run()
+        log("已执行: \(cmd)")
+    }
+}
+
+// MARK: - 手势识别
+
+final class Runner {
+    static let shared = Runner()
+    var config = Config(longPressMs: 500, gapMs: 400, patterns: [:])
+    var seize = true
+
+    private var clickCount = 0
+    private var pressStart: Date?
+    private var holdFired = false
+    private var gapTimer: DispatchWorkItem?
+    private var holdTimer: DispatchWorkItem?
+    private var holdingSpec: String?
+
+    func handle(usage: Int, pressed: Bool, device: String) {
+        guard usage == 0xCD else { return }
+
+        if pressed {
+            guard pressStart == nil else { return }
+            pressStart = Date()
+            holdFired = false
+            gapTimer?.cancel()
+            gapTimer = nil
+            scheduleHold()
+        } else {
+            holdTimer?.cancel()
+            holdTimer = nil
+            defer { pressStart = nil }
+            if let spec = holdingSpec {
+                releaseKeys(spec)
+                holdingSpec = nil
+                log("松开: \(spec)")
+                return
+            }
+            if holdFired {
+                holdFired = false
+                return
+            }
+            clickCount += 1
+            let n = clickCount
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.clickCount = 0
+                self.fire(String(repeating: ".", count: n))
+            }
+            gapTimer?.cancel()
+            gapTimer = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(config.gapMs ?? 400), execute: work)
+        }
+    }
+
+    private func scheduleHold() {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.pressStart != nil else { return }
+            self.holdFired = true
+            self.clickCount = 0
+            if let def = self.config.patterns["-"], let hk = def.holdKeys {
+                self.holdingSpec = hk
+                pressKeys(hk)
+                log("手势 - → 按住 \(hk)")
+            } else {
+                self.fire("-")
+            }
+        }
+        holdTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(config.longPressMs ?? 500), execute: work)
+    }
+
+    private func fire(_ pattern: String) {
+        guard let def = config.patterns[pattern] else { return }
+        log("手势 \(pattern) → 触发")
+        perform(def)
+    }
+}
+
+// MARK: - HID：窄匹配 + 打开时直接独占（照 pressy 的做法）
+
+let deviceCtx = UnsafeMutableRawPointer(Unmanaged.passUnretained(Runner.shared).toOpaque())
+let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+let kIOReturnExclusiveAccess = IOReturn(bitPattern: 0xE000_02C5)
+
+func enumerateDevices() {
+    guard let matching = IOServiceMatching("IOHIDDevice") else { return }
+    var iter: io_iterator_t = 0
+    guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else { return }
+    defer { IOObjectRelease(iter) }
+    while case let service = IOIteratorNext(iter), service != 0 {
+        defer { IOObjectRelease(service) }
+        guard let device = IOHIDDeviceCreate(kCFAllocatorDefault, service) else { continue }
+        let info = inspect(device)
+        guard info.hasConsumer else { continue }
+        let usages = info.usages.sorted().map { usageNames[$0] ?? String(format: "0x%02X", $0) }.joined(separator: ",")
+        print("device: name=\"\(info.name)\" transport=\"\(info.transport)\" keyboard=\(info.hasKeyboard) mouse=\(info.hasMouse) usages=[\(usages)]")
+    }
+}
+
+func startHeadset() {
+    // 只匹配内置插孔的解码器，别的一概不碰
+    IOHIDManagerSetDeviceMatching(manager, [
+        kIOHIDTransportKey: "Audio",
+        kIOHIDProductKey: "Headset",
+    ] as CFDictionary)
+
+    IOHIDManagerRegisterDeviceMatchingCallback(manager, { _, _, _, device in
+        log("HID 接入: \(devString(device, kIOHIDProductKey))")
+    }, nil)
+
+    IOHIDManagerRegisterDeviceRemovalCallback(manager, { _, _, _, device in
+        log("HID 移除: \(devString(device, kIOHIDProductKey))")
+    }, nil)
+
+    IOHIDManagerRegisterInputValueCallback(manager, { context, _, _, value in
+        guard let context else { return }
+        let runner = Unmanaged<Runner>.fromOpaque(context).takeUnretainedValue()
+        let element = IOHIDValueGetElement(value)
+        guard IOHIDElementGetUsagePage(element) == 0x0C else { return }
+        let usage = Int(IOHIDElementGetUsage(element))
+        let pressed = IOHIDValueGetIntegerValue(value) != 0
+        if mode == "watch" {
+            print("event: usage=\(usageNames[usage] ?? String(format: "0x%02X", usage)) pressed=\(pressed)")
+            fflush(stdout)
+        } else {
+            runner.handle(usage: usage, pressed: pressed, device: "Headset")
+        }
+    }, deviceCtx)
+
+    IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+
+    let options = Runner.shared.seize ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone
+    let result = IOHIDManagerOpen(manager, IOOptionBits(options))
+
+    if result == kIOReturnExclusiveAccess {
+        log("独占失败：设备已被其他进程占用（是不是还有旧的 HeadsetKey 在跑？pkill HeadsetKey 再试）")
+        exit(1)
+    }
+    if result != kIOReturnSuccess {
+        log("HID 打开失败: 0x\(String(result, radix: 16))")
+        exit(1)
+    }
+    let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> ?? []
+    if devices.isEmpty {
+        log("没找到内置插孔的 Headset 设备（耳机没插？或这台机器的插孔不解码线控）")
+    } else {
+        log("已独占 Headset 设备（\(devices.count) 个）")
+    }
+}
+
+// MARK: - main
+
+let args = Array(CommandLine.arguments.dropFirst())
+if let first = args.first, ["devices", "watch", "run"].contains(first) {
+    mode = first
+}
+if args.contains("--no-seize") {
+    Runner.shared.seize = false
+}
+
+if mode == "devices" {
+    enumerateDevices()
+    exit(0)
+}
+
+Runner.shared.config = loadConfig()
+log("已启动 (seize=\(Runner.shared.seize))")
+var canPost = CGPreflightPostEventAccess()
+if !canPost {
+    CGRequestPostEventAccess()
+    canPost = CGPreflightPostEventAccess()
+}
+log("按键注入权限: \(canPost ? "已授权" : "未授权 —— 已弹窗请求，请勾选 HeadsetKey 后重启") （AXIsProcessTrusted=\(AXIsProcessTrusted())）")
+log("配置: \(configURL().path)")
+
+startHeadset()
+
+signal(SIGINT) { _ in exit(0) }
+signal(SIGTERM) { _ in exit(0) }
+
+
+// MARK: - 诊断：发送一次系统音量键，验证事件注入是否真的生效
+
+func postVolumeUp() {
+    for down in [true, false] {
+        let flagBits = down ? 0x0A : 0x0B
+        let data1 = (0 << 16) | (flagBits << 8)
+        guard let ev = NSEvent.otherEvent(with: .systemDefined,
+                                          location: .zero,
+                                          modifierFlags: [],
+                                          timestamp: 0,
+                                          windowNumber: 0,
+                                          context: nil,
+                                          subtype: 8,
+                                          data1: data1,
+                                          data2: -1) else { continue }
+        ev.cgEvent?.post(tap: .cghidEventTap)
+        usleep(20_000)
+    }
+    log("诊断: 已发送音量+1（若音量真的变大，说明按键注入正常）")
+}
+
+
+// MARK: - 设置界面
+
+final class SettingsController: NSObject {
+    static let shared = SettingsController()
+
+    private var window: NSWindow?
+    private var rows: [(key: String, title: String, kind: NSPopUpButton, value: NSTextField, record: NSButton)] = []
+    private var monitor: Any?
+    private var recordingRow: Int?
+
+    private let kindTitles = ["不动作", "按键", "按住", "播放/暂停", "命令"]
+    private let gestureDefs: [(String, String)] = [(".", "单击"), ("..", "双击"), ("-", "长按")]
+
+    func show() {
+        if window == nil { build() }
+        reload()
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func build() {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 250),
+                         styleMask: [.titled, .closable],
+                         backing: .buffered, defer: false)
+        w.title = "HeadsetKey 设置"
+        w.center()
+        w.isReleasedWhenClosed = false
+
+        let grid = NSGridView()
+        grid.rowSpacing = 12
+        grid.columnSpacing = 10
+
+        for def in gestureDefs {
+            let label = NSTextField(labelWithString: def.1)
+            label.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+
+            let kind = NSPopUpButton(frame: .zero, pullsDown: false)
+            kind.addItems(withTitles: kindTitles)
+            kind.widthAnchor.constraint(equalToConstant: 110).isActive = true
+
+            let value = NSTextField(string: "")
+            value.placeholderString = "如 rcmd+o、fn+space"
+            value.widthAnchor.constraint(equalToConstant: 180).isActive = true
+
+            let record = NSButton(title: "录制", target: self, action: #selector(recordTapped(_:)))
+            record.bezelStyle = .rounded
+            record.widthAnchor.constraint(equalToConstant: 76).isActive = true
+
+            grid.addRow(with: [label, kind, value, record])
+            rows.append((def.0, def.1, kind, value, record))
+        }
+
+        let hint = NSTextField(labelWithString: "「按住」用于按住说话的语音输入；「按键」是按下并松开一次；「播放/暂停」保持耳机键原本的音乐控制。支持左右修饰键：lcmd / rcmd、opt / ropt。")
+        hint.font = NSFont.systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.lineBreakMode = .byWordWrapping
+
+        let save = NSButton(title: "保存并生效", target: self, action: #selector(saveTapped))
+        save.bezelStyle = .rounded
+        save.keyEquivalent = "\r"
+
+        let buttons = NSStackView(views: [NSView(), save])
+        buttons.orientation = .horizontal
+
+        let stack = NSStackView(views: [grid, hint, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 16
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+
+        w.contentView = stack
+        window = w
+    }
+
+    private func reload() {
+        for (i, row) in rows.enumerated() {
+            guard let def = Runner.shared.config.patterns[row.key] else {
+                row.kind.selectItem(at: 0)
+                row.value.stringValue = ""
+                _ = i
+                continue
+            }
+            if let v = def.holdKeys {
+                row.kind.selectItem(at: 2); row.value.stringValue = v
+            } else if let v = def.keys {
+                row.kind.selectItem(at: 1); row.value.stringValue = v
+            } else if def.media != nil {
+                row.kind.selectItem(at: 3); row.value.stringValue = ""
+            } else if let v = def.exec {
+                row.kind.selectItem(at: 4); row.value.stringValue = v
+            } else {
+                row.kind.selectItem(at: 0)
+            }
+        }
+    }
+
+    @objc private func recordTapped(_ sender: NSButton) {
+        guard let idx = rows.firstIndex(where: { $0.record === sender }) else { return }
+        stopRecording()
+        recordingRow = idx
+        sender.title = "等待按键…"
+
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self, let i = self.recordingRow else { return event }
+            if event.keyCode == 53 { // esc 取消
+                self.stopRecording()
+                return nil
+            }
+            let spec = Self.spec(from: event)
+            if !spec.isEmpty {
+                self.rows[i].value.stringValue = spec
+                if self.rows[i].kind.indexOfSelectedItem == 0 {
+                    self.rows[i].kind.selectItem(at: 1)
+                }
+            }
+            self.stopRecording()
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        if let m = monitor { NSEvent.removeMonitor(m) }
+        monitor = nil
+        if let i = recordingRow { rows[i].record.title = "录制" }
+        recordingRow = nil
+    }
+
+    private static func spec(from event: NSEvent) -> String {
+        var parts: [String] = []
+        let flags = event.modifierFlags
+        let deviceBits = UInt64(flags.rawValue & 0xFFFF)
+
+        if flags.contains(.function) { parts.append("fn") }
+        if flags.contains(.control) {
+            parts.append(deviceBits & 0x2000 != 0 ? "rctrl" : "ctrl")
+        }
+        if flags.contains(.option) {
+            parts.append(deviceBits & 0x40 != 0 ? "ropt" : "opt")
+        }
+        if flags.contains(.shift) {
+            parts.append(deviceBits & 0x04 != 0 ? "rshift" : "shift")
+        }
+        if flags.contains(.command) {
+            // 读不到左右信息时按右 Command 处理（微信输入法区分左右）
+            parts.append(deviceBits & 0x08 != 0 ? "lcmd" : "rcmd")
+        }
+        guard let name = keyCodes.first(where: { $0.value == event.keyCode })?.key else { return "" }
+        parts.append(name)
+        return parts.joined(separator: "+")
+    }
+
+    @objc private func saveTapped() {
+        var patterns: [String: [String: String]] = [:]
+        for row in rows {
+            let value = row.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch row.kind.indexOfSelectedItem {
+            case 1: if !value.isEmpty { patterns[row.key] = ["keys": value] }
+            case 2: if !value.isEmpty { patterns[row.key] = ["holdKeys": value] }
+            case 3: patterns[row.key] = ["media": "playpause"]
+            case 4: if !value.isEmpty { patterns[row.key] = ["exec": value] }
+            default: break
+            }
+        }
+        let payload: [String: Any] = ["longPressMs": 300, "gapMs": 400, "patterns": patterns]
+        if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                  options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: configURL())
+        }
+        Runner.shared.config = loadConfig()
+        log("设置已保存并生效")
+        window?.close()
+    }
+}
+
+// MARK: - 菜单栏
+
+final class MenuController: NSObject {
+    @objc func reload() {
+        Runner.shared.config = loadConfig()
+        log("配置已重新载入")
+    }
+    @objc func openSettings() {
+        SettingsController.shared.show()
+    }
+    @objc func openConfig() {
+        NSWorkspace.shared.open(configURL())
+    }
+    @objc func checkPermission() {
+        let ok = AXIsProcessTrusted()
+        log("权限复查: 辅助功能 \(ok ? "已授权" : "仍未授权")")
+        if !ok {
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+        }
+    }
+    @objc func testKeys() {
+        log("权限(测试前): \(AXIsProcessTrusted() ? "已授权" : "未授权")")
+        postVolumeUp()
+    }
+    @objc func quit() {
+        NSApp.terminate(nil)
+    }
+}
+
+let menuController = MenuController()
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+
+let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+if let button = statusItem.button {
+    if let img = NSImage(systemSymbolName: "headphones", accessibilityDescription: "HeadsetKey") {
+        button.image = img
+    } else {
+        button.title = "HK"
+    }
+}
+
+let menu = NSMenu()
+let statusLine = NSMenuItem(title: "耳机键已接管", action: nil, keyEquivalent: "")
+statusLine.isEnabled = false
+menu.addItem(statusLine)
+menu.addItem(.separator())
+
+let reloadItem = NSMenuItem(title: "重新载入配置", action: #selector(MenuController.reload), keyEquivalent: "r")
+reloadItem.target = menuController
+menu.addItem(reloadItem)
+
+let settingsItem = NSMenuItem(title: "设置…", action: #selector(MenuController.openSettings), keyEquivalent: ",")
+settingsItem.target = menuController
+menu.addItem(settingsItem)
+
+let configItem = NSMenuItem(title: "打开配置文件…", action: #selector(MenuController.openConfig), keyEquivalent: "")
+configItem.target = menuController
+menu.addItem(configItem)
+
+menu.addItem(.separator())
+let permItem = NSMenuItem(title: "检查辅助功能权限", action: #selector(MenuController.checkPermission), keyEquivalent: "")
+permItem.target = menuController
+menu.addItem(permItem)
+
+let testItem = NSMenuItem(title: "诊断：发一次音量+1", action: #selector(MenuController.testKeys), keyEquivalent: "")
+testItem.target = menuController
+menu.addItem(testItem)
+
+menu.addItem(.separator())
+let quitItem = NSMenuItem(title: "退出", action: #selector(MenuController.quit), keyEquivalent: "q")
+quitItem.target = menuController
+menu.addItem(quitItem)
+
+statusItem.menu = menu
+
+app.run()
