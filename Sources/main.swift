@@ -561,22 +561,32 @@ final class SettingsController: NSObject {
         "播放 / 暂停：发送系统媒体键，控制当前在放的音乐。",
         "上一曲：发送系统媒体键，切到上一首。",
         "下一曲：发送系统媒体键，切到下一首。",
-        "映射键盘：发送一个键盘组合键；勾上右侧「按住」，则在按住耳机键期间一直按住该键。",
+        "映射键盘：发送一个键盘组合键；勾上「按住」，则在按住耳机键期间一直按住该键。",
         "运行命令：调用 shell 执行任意命令。",
     ]
     private let gestures: [(key: String, title: String)] = [
         (".", "单击"), ("..", "双击"), ("-", "长按"),
     ]
 
+    // 列宽（固定，保证各行对齐）
+    private let wGesture: CGFloat = 92
+    private let wKind: CGFloat = 130
+    private let wValue: CGFloat = 172
+    private let wRecord: CGFloat = 62
+    private let wHold: CGFloat = 62
+    private let gap: CGFloat = 12
+
+    private var rowWidth: CGFloat {
+        wGesture + wKind + wValue + wRecord + wHold + gap * 4
+    }
+
     func show() {
-        log("打开设置窗口…")
         if window == nil { build() }
         reload()
         refreshLoginState()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless()
-        log("设置窗口已显示 (visible=\(window?.isVisible ?? false))")
     }
 
     private func text(_ s: String, bold: Bool = false, dim: Bool = false) -> NSTextField {
@@ -587,81 +597,126 @@ final class SettingsController: NSObject {
         return l
     }
 
-    private func build() {
-        let grid = NSGridView()
-        grid.rowSpacing = 12
-        grid.columnSpacing = 14
+    /// 固定宽度的容器：内部控件隐藏时容器仍占位，列宽不会跳动
+    private func holder(_ width: CGFloat, _ inner: NSView) -> NSView {
+        let box = NSView()
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.widthAnchor.constraint(equalToConstant: width).isActive = true
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+            inner.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            inner.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+        ])
+        return box
+    }
 
-        grid.addRow(with: [text("耳机按键手势", bold: true, dim: true),
-                           text("功能", bold: true, dim: true),
-                           text("按键", bold: true, dim: true),
-                           NSView()])
+    private func hstack(_ views: [NSView], width: CGFloat? = nil) -> NSStackView {
+        let s = NSStackView(views: views)
+        s.orientation = .horizontal
+        s.alignment = .centerY
+        s.spacing = gap
+        s.translatesAutoresizingMaskIntoConstraints = false
+        if let w = width { s.widthAnchor.constraint(equalToConstant: w).isActive = true }
+        return s
+    }
+
+    private func build() {
+        // 表头
+        let h1 = text("耳机按键手势", bold: true, dim: true)
+        h1.widthAnchor.constraint(equalToConstant: wGesture).isActive = true
+        let h2 = text("功能", bold: true, dim: true)
+        h2.widthAnchor.constraint(equalToConstant: wKind).isActive = true
+        let h3 = text("按键", bold: true, dim: true)
+        h3.widthAnchor.constraint(equalToConstant: wValue).isActive = true
+        let header = hstack([h1, h2, h3, NSView(), NSView()], width: rowWidth)
+
+        var items: [NSView] = [header]
 
         for g in gestures {
             let name = text(g.title, bold: true)
-            name.widthAnchor.constraint(equalToConstant: 52).isActive = true
+            name.widthAnchor.constraint(equalToConstant: wGesture).isActive = true
 
             let kind = NSPopUpButton(frame: .zero, pullsDown: false)
             kind.addItems(withTitles: kindTitles)
-            kind.widthAnchor.constraint(equalToConstant: 128).isActive = true
+            kind.translatesAutoresizingMaskIntoConstraints = false
+            kind.widthAnchor.constraint(equalToConstant: wKind).isActive = true
             kind.target = self
             kind.action = #selector(kindChanged(_:))
 
             let value = NSTextField(string: "")
-            value.widthAnchor.constraint(equalToConstant: 176).isActive = true
+            value.placeholderString = "如 rcmd+o"
 
             let record = NSButton(title: "录制", target: self, action: #selector(recordTapped(_:)))
             record.bezelStyle = .rounded
 
             let hold = NSButton(checkboxWithTitle: "按住", target: self, action: #selector(holdToggled))
 
-            // 录制和按住放进同一个水平栈并居中对齐，两者基线才会齐平
-            let actions = NSStackView(views: [record, hold])
-            actions.orientation = .horizontal
-            actions.alignment = .centerY
-            actions.spacing = 14
+            let row = hstack([
+                name, kind,
+                holder(wValue, value),
+                holder(wRecord, record),
+                holder(wHold, hold),
+            ], width: rowWidth)
 
-            grid.addRow(with: [name, kind, value, actions])
+            items.append(row)
             rows.append((g.key, kind, value, record, hold))
         }
 
-        grid.column(at: 0).xPlacement = .trailing
-        grid.column(at: 3).xPlacement = .trailing
+        // 分隔线
+        let sep = NSBox()
+        sep.boxType = .separator
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        sep.widthAnchor.constraint(equalToConstant: rowWidth).isActive = true
 
+        // 底部：开机自启 + 保存（保存贴右）
         let login = NSButton(checkboxWithTitle: "开机自动启动", target: self, action: #selector(loginToggled(_:)))
         loginCheck = login
-
         let save = NSButton(title: "保存", target: self, action: #selector(saveTapped))
         save.bezelStyle = .rounded
         save.keyEquivalent = "\r"
-
-        // 最后一行：开机自启横跨前三列，保存落在最右列（与「按住」右边缘对齐）
-        let bottomRow = grid.numberOfRows
-        grid.addRow(with: [login, NSView(), NSView(), save])
-        grid.mergeCells(inHorizontalRange: NSRange(location: 0, length: 3),
-                        verticalRange: NSRange(location: bottomRow, length: 1))
-        grid.row(at: bottomRow).topPadding = 6
-        login.alignment = .left
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        let bottom = hstack([login, spacer, save], width: rowWidth)
 
         let hint = text("", dim: true)
         hint.font = NSFont.systemFont(ofSize: 11)
         hint.lineBreakMode = .byWordWrapping
-        hint.preferredMaxLayoutWidth = 520
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        hint.widthAnchor.constraint(equalToConstant: rowWidth).isActive = true
         hintLabel = hint
 
-        let stack = NSStackView(views: [grid, hint])
+        items.append(sep)
+        items.append(bottom)
+        items.append(hint)
+
+        let stack = NSStackView(views: items)
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 16
-        stack.edgeInsets = NSEdgeInsets(top: 22, left: 22, bottom: 18, right: 22)
+        stack.spacing = 12
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 22, bottom: 20, right: 22)
+        stack.setCustomSpacing(16, after: items[items.count - 4])   // 表格与分隔线之间留宽一点
+        stack.setCustomSpacing(14, after: sep)
+        stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 270),
+        let container = NSView()
+        container.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: container.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
                          styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
         w.title = "HeadsetKey"
-        w.center()
         w.isReleasedWhenClosed = false
-        w.contentView = stack
+        w.contentView = container
+        w.setContentSize(container.fittingSize)
+        w.center()
         window = w
     }
 
@@ -708,13 +763,8 @@ final class SettingsController: NSObject {
 
         rows[i].value.isHidden = !(idx == 4 || idx == 5)
         rows[i].record.isHidden = (idx != 4)
-        // 只有「长按 + 映射键盘」才显示「按住」，其余情况整个隐藏
         rows[i].hold.isHidden = !(idx == 4 && rows[i].key == "-")
-        switch idx {
-        case 4: rows[i].value.placeholderString = "如 rcmd+o"
-        case 5: rows[i].value.placeholderString = "shell 命令"
-        default: rows[i].value.placeholderString = ""
-        }
+        rows[i].value.placeholderString = (idx == 5) ? "shell 命令" : "如 rcmd+o"
     }
 
     @objc private func kindChanged(_ sender: NSPopUpButton) {
